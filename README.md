@@ -42,3 +42,5 @@ Note: The accuracy is based on the current test dataset. The model learns labels
 - Sensor calibration
 - Early fault detection
 - Predictive maintenance alerts
+- ## Wokwi Simulation
+Project Link: [Open Wokwi Project](https://wokwi.com/projects/484766586158394369)
