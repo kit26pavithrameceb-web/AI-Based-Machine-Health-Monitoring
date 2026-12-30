@@ -1,0 +1,260 @@
+#include <Wire.h>
+#include <DHT.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+
+// Pin settings
+#define DHT_PIN 4
+#define DHT_TYPE DHT22
+#define LED_PIN 19
+#define BUZZER_PIN 18
+
+// OLED settings
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+
+// Objects
+DHT dht(DHT_PIN, DHT_TYPE);
+Adafruit_MPU6050 mpu;
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET
+);
+
+// Alert limits
+float TEMP_LIMIT = 40.0;
+float VIBRATION_LIMIT = 2.0;
+const char* ssid = "Wokwi-GUEST";
+const char* password = "";
+unsigned long lastSendTime = 0;
+const char* serverURL ="YOUR_GOOGLE_ APPS_SCRIPT_URL;
+void setup() {
+   
+  Serial.begin(115200);
+
+  WiFi.begin(ssid, password);
+
+  Serial.print("Connecting to WiFi");
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println();
+  Serial.println("WiFi Connected!");
+  Serial.println(WiFi.status());
+  Serial.println(WiFi.localIP());
+
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  digitalWrite(LED_PIN, LOW);
+  noTone(BUZZER_PIN);
+
+  Wire.begin(21, 22);
+
+  dht.begin();
+
+  // Start OLED
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println("OLED not found!");
+    while (1);
+  }
+
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextSize(1);
+  display.setCursor(0, 10);
+  display.println("Machine Monitoring");
+  display.println("Starting...");
+  display.display();
+
+  // Start MPU6050
+  if (!mpu.begin()) {
+    display.clearDisplay();
+    display.setCursor(0, 10);
+    display.println("MPU6050 Error!");
+    display.display();
+
+    while (1);
+  }
+
+  mpu.setAccelerometerRange(
+    MPU6050_RANGE_8_G
+  );
+
+  delay(2000);
+}
+
+void loop() {
+
+  // Read temperature and humidity
+  float temperature = dht.readTemperature();
+  float humidity = dht.readHumidity();
+
+  // Read vibration sensor
+  sensors_event_t a, g, temp;
+  mpu.getEvent(&a, &g, &temp);
+
+  // Calculate vibration variation
+  float acceleration = sqrt(
+    a.acceleration.x * a.acceleration.x +
+    a.acceleration.y * a.acceleration.y +
+    a.acceleration.z * a.acceleration.z
+  );
+
+  float vibration = abs(acceleration - 9.81);
+
+  // Check abnormal condition
+  bool temperatureAlert =
+    !isnan(temperature) && temperature > TEMP_LIMIT;
+
+  bool vibrationAlert =
+    vibration > VIBRATION_LIMIT;
+
+  bool alert = temperatureAlert || vibrationAlert;
+  String machineStatus;
+
+if (alert) {
+  machineStatus = "ABNORMAL";
+} else {
+  machineStatus = "NORMAL";
+}
+if (millis() - lastSendTime >= 15000) {
+  if (!isnan(temperature) && !isnan(humidity)) {
+    sendToGoogleSheets(temperature, humidity,
+                       vibration, machineStatus);
+  }
+  lastSendTime = millis();
+}
+
+  // LED and Buzzer control
+  if (alert) {
+    digitalWrite(LED_PIN, HIGH);
+    tone(BUZZER_PIN, 2000);
+  } else {
+    digitalWrite(LED_PIN, LOW);
+    noTone(BUZZER_PIN);
+  }
+
+  // Display readings on OLED
+  display.clearDisplay();
+  display.setCursor(0, 0);
+
+  display.println("MACHINE MONITOR");
+
+  display.print("Temp: ");
+  if (isnan(temperature)) {
+    display.println("Sensor Error");
+  } else {
+    display.print(temperature);
+    display.println(" C");
+  }
+
+  display.print("Humidity: ");
+  if (isnan(humidity)) {
+    display.println("Sensor Error");
+  } else {
+    display.print(humidity);
+    display.println(" %");
+  }
+
+  display.print("Vibration: ");
+  display.println(vibration);
+
+  display.println();
+
+  if (alert) {
+    display.println("WARNING!");
+  } else {
+    display.println("Machine NORMAL");
+  }
+
+  display.display();
+
+  // Serial Monitor readings
+  Serial.print("Temperature: ");
+  Serial.print(temperature);
+  Serial.print(" C | Vibration: ");
+  Serial.println(vibration);
+  Serial.print("WiFi Status: ");
+  Serial.println(WiFi.status());
+
+  delay(2000);
+}
+void testConnection() {
+  WiFiClientSecure client;
+  client.setInsecure();
+
+  HTTPClient http;
+
+  if (http.begin(client, serverURL)) {
+    int code = http.GET();
+
+    Serial.print("GET Test Result: ");
+    Serial.println(code);
+
+    Serial.print("GET Response: ");
+    Serial.println(http.getString());
+
+    http.end();
+  } else {
+    Serial.println("HTTPS Connection Failed");
+  }
+}
+void sendToGoogleSheets(float temperature, float humidity,
+                        float vibration, String status) {
+
+WiFiClientSecure client;
+client.setInsecure();
+client.setHandshakeTimeout(30);
+
+HTTPClient http;
+
+http.setConnectTimeout(30000);
+http.setTimeout(30000);
+http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+
+if (!http.begin(client, serverURL)) {
+  Serial.println("HTTP Begin Failed");
+  return;
+}
+  http.addHeader("Content-Type", "application/json");
+
+  String jsonData = "{";
+  jsonData += "\"temperature\":" + String(temperature) + ",";
+  jsonData += "\"humidity\":" + String(humidity) + ",";
+  jsonData += "\"vibration\":" + String(vibration) + ",";
+  jsonData += "\"status\":\"" + status + "\"";
+  jsonData += "}";
+  Serial.println("Sending JSON:");
+  Serial.println(jsonData);
+  Serial.println("Before POST");
+
+  int responseCode = http.POST(jsonData);
+  Serial.println("After POST");
+  String response = http.getString();
+  Serial.print("HTTP Code: ");
+  Serial.println(responseCode);
+
+  Serial.print("Response Length: ");
+  Serial.println(response.length());
+
+  Serial.print("Response Body: ");
+  Serial.println(response);
+  Serial.print("Server Response: ");
+  Serial.println(response);
+  Serial.print("HTTP Error: ");
+  Serial.println(http.errorToString(responseCode));
+
+  Serial.print("Google Sheets Response: ");
+  Serial.println(responseCode);
+
+  http.end();
+}
